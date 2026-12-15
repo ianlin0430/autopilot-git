@@ -167,8 +167,15 @@ t_pb_no_git_fast() { mkrepo; local body t0 t1 j
   assert_empty; [ $((t1-t0)) -lt 2 ] || fail "pre-bash took $((t1-t0))s on 2000-line heredoc"; }
 
 
+# gitleaks stub: flags stdin containing LEAKME (stands in for a real gitleaks finding)
+gl_stub() { mkdir -p "$TMP_ROOT/glbin"; printf '#!/bin/sh\ngrep -q LEAKME && exit 1; exit 0\n' > "$TMP_ROOT/glbin/gitleaks"; chmod +x "$TMP_ROOT/glbin/gitleaks"; }
+t_pb_gitleaks_hit() { mkrepo; feature; echo "token=LEAKME" > conf.txt; gl_stub
+  PATH="$TMP_ROOT/glbin:$PATH" run_hook pre-bash "$(pre_json 'git add . && git commit -m x')"; assert_contains '"permissionDecision":"deny"'; assert_not_contains LEAKME; }
+t_pb_gitleaks_clean() { mkrepo; feature; echo "token=fine" > conf.txt; gl_stub
+  PATH="$TMP_ROOT/glbin:$PATH" run_hook pre-bash "$(pre_json 'git add . && git commit -m x')"; assert_empty; }
+
 for c in \
-  t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
+  t_pb_gitleaks_hit t_pb_gitleaks_clean t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
   t_stop_active_flag t_stop_49_lines t_stop_50_lines t_stop_same_again t_stop_plus_50_more t_stop_untracked_60 \
   t_stop_clean_removes_state t_stop_no_head_staged_60 t_stop_worktree_state t_stop_disabled \
   t_pb_commit_on_default t_pb_commit_on_feature t_pb_first_commit_no_head t_pb_env_untracked t_pb_env_example_ok \
