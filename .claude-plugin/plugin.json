@@ -1,0 +1,8 @@
+{
+  "name": "autopilot-git",
+  "version": "0.1.0",
+  "description": "Git on autopilot for vibe coders: plain-language commits, a review-then-merge wrap-up, and a time machine to go back. No git knowledge needed.",
+  "author": { "name": "Ian Lin" },
+  "license": "MIT",
+  "keywords": ["git", "autopilot", "commit", "vibe-coding", "time-machine", "code-review"]
+}

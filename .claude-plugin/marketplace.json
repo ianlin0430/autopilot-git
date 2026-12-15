@@ -1,0 +1,12 @@
+{
+  "name": "autopilot-git",
+  "owner": { "name": "Ian Lin" },
+  "description": "Git on autopilot for vibe coders.",
+  "plugins": [
+    {
+      "name": "autopilot-git",
+      "source": "./",
+      "description": "Git on autopilot for vibe coders: plain-language commits, a review-then-merge wrap-up, and a time machine to go back."
+    }
+  ]
+}
