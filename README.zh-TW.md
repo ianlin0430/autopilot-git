@@ -63,7 +63,7 @@ git config autopilot.enabled false
 - Windows 還沒測過。hook 是 bash 腳本,需要 Git Bash。
 - Claude Code 內建的 checkpoint 不包含透過 Bash 指令做的改動。
 - skill 不保證會自動觸發。沒反應的話,直接跟 Claude 說(「收工」、「回到剛剛」)就好。
-- 機密掃描靠 regex 規則,不保證抓得完;有裝 `gitleaks` 就改用它。
+- 機密掃描靠 regex 規則,不保證抓得完;有裝 `gitleaks` 的話會再多掃一層。
 - 只測過英文和中文。
 
 ## 開發

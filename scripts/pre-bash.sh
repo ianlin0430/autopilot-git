@@ -315,7 +315,7 @@ scan_path_list() {
 }
 
 check_commit() {
-  local gd cur_branch def_branch head_ref f
+  local gd cur_branch def_branch head_ref f has_any rc
   gd="$(ap_git_dir_abs)" || return 0
 
   # Block committing directly on the default branch when HEAD exists and no merge is in progress.
@@ -348,6 +348,36 @@ check_commit() {
       add_hit "$f" "suspected secret in staged contents"
     fi
   done < <(git diff --cached --name-only --diff-filter=ACMR -z "$head_ref" 2>/dev/null)
+
+  # shortcut: gitleaks gets the concatenated contents, so its hit cannot name the file; regex layer names files.
+  if command -v gitleaks >/dev/null 2>&1; then
+    rc=0
+    {
+      {
+        git diff --name-only -z "$head_ref" 2>/dev/null
+        git ls-files --others --exclude-standard -z 2>/dev/null
+      } | {
+        has_any=0
+        while IFS= read -r -d '' f; do
+          if [ -f "$f" ] && [ ! -L "$f" ]; then
+            has_any=1
+            printf './%s\0' "$f"
+          fi
+        done
+        if [ "$has_any" -eq 0 ]; then
+          printf '/dev/null\0'
+        fi
+      } | xargs -0 cat 2>/dev/null
+
+      while IFS= read -r -d '' f; do
+        check_sensitive_name "$f" && continue
+        git show ":$f" 2>/dev/null
+      done < <(git diff --cached --name-only --diff-filter=ACMR -z "$head_ref" 2>/dev/null)
+    } 2>/dev/null | gitleaks stdin --no-banner --redact -l fatal --exit-code 1 >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 1 ]; then
+      add_hit "changed files" "secret found by gitleaks"
+    fi
+  fi
 
   if [ -n "$hits" ]; then
     ap_deny "Commit blocked by autopilot-git because potential secrets were detected in: ${hits}. Remove the secrets or ignore sensitive files in .gitignore before committing."

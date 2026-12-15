@@ -63,7 +63,7 @@ All hooks go quiet in that repo. Set it back to `true` (or unset it) to turn it 
 - Windows is untested. The hooks are bash scripts and need Git Bash.
 - Claude Code's built-in checkpoints don't cover edits made through Bash commands.
 - Skills don't always trigger by themselves. If nothing happens, just ask ("wrap up", "go back").
-- The secret scan uses a regex list and is not exhaustive. It uses `gitleaks` instead when that is installed.
+- The secret scan uses a regex list and is not exhaustive. If `gitleaks` is installed, it also runs as a second check.
 - Tested with English and Chinese only.
 
 ## Development
