@@ -91,7 +91,7 @@ ap_has_head() {
 }
 
 ap_default_branch() {
-  local ref db cur
+  local ref db
   if ref="$(git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)"; then
     printf '%s' "${ref#refs/remotes/origin/}"
     return 0
@@ -108,12 +108,6 @@ ap_default_branch() {
   if git show-ref --verify --quiet "refs/heads/master"; then
     printf 'master'
     return 0
-  fi
-  cur="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
-  if [ -n "$cur" ]; then
-    printf '%s' "$cur"
-  else
-    printf '%s' "${db:-main}"
   fi
 }
 
@@ -137,24 +131,40 @@ ap_state_dir() {
 }
 
 ap_changed_lines() {
-  local tracked=0 untracked=0 n=0 f
+  local tracked=0 untracked=0 f has_any=0
   if ap_has_head; then
     tracked="$(git diff HEAD --numstat 2>/dev/null | awk '{ if ($1 ~ /^[0-9]+$/) s+=$1; if ($2 ~ /^[0-9]+$/) s+=$2 } END { print s+0 }')"
   else
     tracked="$(git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904 --numstat 2>/dev/null | awk '{ if ($1 ~ /^[0-9]+$/) s+=$1; if ($2 ~ /^[0-9]+$/) s+=$2 } END { print s+0 }')"
   fi
-  while IFS= read -r -d '' f; do
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
-    if LC_ALL=C grep -Iq '' -- "$f" 2>/dev/null; then
-      n="$(awk 'END { print NR+0 }' < "$f" 2>/dev/null || printf '0')"
-      untracked=$((untracked + n))
-    fi
-  done < <(git ls-files --others --exclude-standard -z 2>/dev/null)
+  untracked="$(
+    git ls-files --others --exclude-standard -z 2>/dev/null | {
+      while IFS= read -r -d '' f; do
+        if [ -f "$f" ] && [ ! -L "$f" ]; then
+          has_any=1
+          printf './%s\0' "$f"
+        fi
+      done
+      if [ "$has_any" -eq 0 ]; then
+        printf '/dev/null\0'
+      fi
+    } | LC_ALL=C xargs -0 grep -Ic '' -- 2>/dev/null | awk -F: '{ s += $NF } END { print s+0 }'
+  )"
   printf '%d' $((tracked + untracked))
 }
 
 ap_json_escape() {
-  printf '%sX' "$1" | awk '
+  printf '%sX' "$1" | LC_ALL=C awk '
+    BEGIN {
+      for (i = 1; i < 32; i++) {
+        ctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      }
+      ctrl["\b"] = "\\b"
+      ctrl["\f"] = "\\f"
+      ctrl["\n"] = "\\n"
+      ctrl["\r"] = "\\r"
+      ctrl["\t"] = "\\t"
+    }
     { buf = (NR == 1 ? $0 : buf "\n" $0) }
     END {
       out = ""
@@ -163,9 +173,7 @@ ap_json_escape() {
         c = substr(buf, i, 1)
         if (c == "\\") out = out "\\\\"
         else if (c == "\"") out = out "\\\""
-        else if (c == "\n") out = out "\\n"
-        else if (c == "\t") out = out "\\t"
-        else if (c == "\r") out = out "\\r"
+        else if (c in ctrl) out = out ctrl[c]
         else out = out c
       }
       printf "%s", out

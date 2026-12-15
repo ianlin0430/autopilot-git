@@ -25,10 +25,6 @@ if [ "$changed" -eq 0 ]; then
   exit 0
 fi
 
-if [ "$changed" -lt 50 ]; then
-  exit 0
-fi
-
 last=0
 if [ -f "$state_file" ]; then
   raw_last="$(cat "$state_file" 2>/dev/null || true)"
@@ -36,6 +32,16 @@ if [ -f "$state_file" ]; then
     ''|*[!0-9]*) last=0 ;;
     *) last="$raw_last" ;;
   esac
+fi
+
+if [ "$changed" -lt "$last" ]; then
+  state_dir="$(ap_state_dir)" || exit 0
+  printf '%s\n' "$changed" > "${state_dir}/last-nudge"
+  last="$changed"
+fi
+
+if [ "$changed" -lt 50 ]; then
+  exit 0
 fi
 
 if [ "$changed" -ge $((last + 50)) ]; then
