@@ -7,7 +7,7 @@
 **已存在的東西(誠實面對)**:自動 commit 類已有 branch-lifecycle(每輪 commit+自動 merge,~10★)、shipit、Claude-Code-Guardrails(53★)、多個 savepoint 類存檔工具;跨模型審查有 openai/codex-plugin-cc(官方,只 Codex)、claude-prism、dispatch。內建 `/ship` 只支援 GitHub+`gh`、要手動打、規定不 merge。(以上只看搜尋摘要,沒開 repo 讀程式碼,信心中。)
 **還沒人做好的空白 = 這個 plugin 的賣點**:①白話 UX(新手看得懂的 commit、衝突說明、時光機)②merge 前審查關卡(自修→問一次→merge)③不需要 GitHub。
 
-**名字**:`autopilot-git`(白話:git 自動駕駛(autopilot-git))。`savepoint` 撞名嚴重(884js 等多個同類工具 + npm 已占);`git-butler` 會跟知名工具 GitButler 混淆。autopilot-git 撞名**未查** → 實作第 1 步。
+**名字**:`autopilot-git`(白話:git 自動駕駛)。`savepoint` 撞名嚴重(884js 等多個同類工具 + npm 已占);`git-butler` 會跟知名工具 GitButler 混淆。`git-autopilot` 查過撞名嚴重(npm 已占、GitHub 有同功能 repo),改用 autopilot-git(npm 可用;GitHub 只看前幾頁)。
 
 **位置**:`~/IanLin/Projects/autopilot-git`(新 git repo)。上傳公開 GitHub 不在本計畫內,做完另外問。
 
@@ -83,7 +83,7 @@ autopilot-git/
 ## 實作步驟
 
 0. 核准後:問使用者要不要把決策表存進 vault(`03-Resources/autopilot-git 決策.md`,照 Templates/Decision.md);建 `~/IanLin/Projects/autopilot-git`、`git init`,設計寫進 `docs/superpowers/specs/2026-12-15-autopilot-git-design.md` 並 commit;再用 superpowers:writing-plans 拆成 TDD 任務。
-1. 查 `autopilot-git` 撞名(GitHub/marketplace/npm);撞了改 `autopilot-git`。
+1. (已完成)撞名查核 → 定名 autopilot-git。
 2. **Spike(丟棄式)**:用一個 echo hook 實際看 PreToolUse/Stop/SessionStart 的 stdin 長什麼樣,確認 `tool_input.command` 欄位、串接指令在 stdin 裡的樣子。結果決定 grep 寫法。
 3. 先寫 `tests/run.sh` 的案例(會失敗),再寫 `lib.sh` + 三個 hook 腳本直到全過。
 4. 寫 `agents/reviewer.md`、兩個 SKILL.md(description 寫好觸發詞,中英都有)。
