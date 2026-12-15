@@ -196,10 +196,6 @@ t_pb_if_cd_commit() { mkrepo; feature; local r="$PWD" p; p="$(mktemp -d "$TMP_RO
   run_hook pre-bash "$(pre_json 'if cd G; then git add -A && git commit -m x; fi')"; deny; assert_not_contains "$KEY_BODY"; }
 t_pb_dquote_subst_push() { mkrepo
   run_hook pre-bash "$(pre_json 'out="$(git push --force 2>&1)"')"; deny; }
-t_pb_gitleaks_error_not_hit() { mkrepo; feature
-  local bd; bd="$(mktemp -d "$TMP_ROOT/glerr.XXXXXX")"
-  printf '#!/bin/sh\necho "ERR invalid config" >&2\nexit 1\n' > "$bd/gitleaks"; chmod +x "$bd/gitleaks"
-  PATH="$bd:$PATH" run_hook pre-bash "$(pre_json 'git commit -m x')"; assert_empty; }
 t_pb_rm_committed_env_ok() { mkrepo; feature; echo FOO=bar > .env; git add -f .env; git commit -q -m "add env"
   git rm -q --cached .env
   run_hook pre-bash "$(pre_json 'git commit -m "stop tracking env"')"; assert_empty; }
@@ -223,6 +219,48 @@ t_ss_no_default_branch_text() { local d; d="$(mktemp -d "$TMP_ROOT/case.XXXXXX")
   run_hook session-start "$(start_json)"; assert_contains additionalContext
   assert_not_contains 'branch: )'; assert_not_contains 'on  ('; }
 
+# ---------- regression (bypass review: fix-spec A) ----------
+# pre_json_nl: like pre_json but turns real newlines into \n (multi-line commands)
+pre_json_nl() { printf '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"%s","tool_input":{"command":"%s"}}' "$PWD" "$(json_esc "$1" | awk 'BEGIN{ORS=""} {if (NR>1) printf "\\n"; print}')"; }
+NL='
+'
+pb() { run_hook pre-bash "$(pre_json_nl "$1")"; }
+t_bp_c1_arith_cmd() { mkrepo; feature; pb "((x=1<<2))${NL}git push --force"; deny; }
+t_bp_c2_heredoc_in_subst() { mkrepo; feature; pb "x=\$(cat <<'EOF'${NL}) '${NL}EOF${NL}git push --force${NL}# '${NL})"; deny; }
+t_bp_c3_ansi_c_quote() { mkrepo; feature; pb "echo \$'\\'' ; git push --force #'"; deny; }
+t_bp_c4_false_and_cd() { mkrepo; feature; pb 'false && cd /tmp; git push --force'; deny; }
+t_bp_c5_cd_in_pipe() { mkrepo; feature; pb 'cd /tmp | :; git push --force'; deny; }
+t_bp_c6_cd_dash() { mkrepo; feature; pb 'cd /tmp && cd - >/dev/null && git push --force'; deny; }
+t_bp_c7_git_dir() { mkrepo; feature; pb "cd /tmp && git --git-dir=$PWD/.git --work-tree=$PWD push --force"; deny; }
+t_bp_c8_var_command() { mkrepo; feature; pb 'g=git; $g push --force'; deny; }
+t_bp_c9_arith_for() { mkrepo; feature; pb "for ((i=0;i<1<<1;i++)); do :; done${NL}git push --force"; deny; }
+t_bp_s1_add_f_ignored() { mkrepo; feature; echo cfg.txt > .gitignore; git add .gitignore; git commit -q -m ig
+  echo "k=$(fake_key)" > cfg.txt; pb 'git add -f cfg.txt && git commit -m x'; deny; assert_not_contains "$KEY_BODY"; }
+t_bp_s2_add_nul_file() { mkrepo; feature; { printf 'a\0b\n'; echo "k=$(fake_key)"; } > blob.dat
+  pb 'git add blob.dat && git commit -m x'; deny; assert_not_contains "$KEY_BODY"; }
+t_bp_s3_staged_nul_file() { mkrepo; feature; { printf 'a\0b\n'; echo "k=$(fake_key)"; } > blob.dat; git add blob.dat
+  pb 'git commit -m x'; deny; assert_not_contains "$KEY_BODY"; }
+t_bp_s4_false_and_cd_commit() { mkrepo; pb 'false && cd /tmp; git commit --allow-empty -m x'; deny; }
+t_bp_s5_commit_on_default() { mkrepo; pb 'git commit --allow-empty -m x'; deny; }
+t_bp_r_arith_bracket() { mkrepo; feature; pb "x=\$[1<<2]${NL}git push --force"; deny; }
+t_bp_r_git_dir_env() { mkrepo; local r="$PWD" d; d="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"; cd "$d" || exit 1
+  pb "GIT_DIR=$r/.git git commit --allow-empty -m x"; deny; }
+t_bp_r_alias_push_force() { mkrepo; feature; pb "git -c alias.p='push --force' p"; deny; }
+t_bp_r_ansi_c_git() { mkrepo; feature; pb "\$'git' push --force"; deny; }
+t_bp_gitleaks_rc1_deny() { mkrepo; feature; echo "token=fine" > conf.txt
+  local bd; bd="$(mktemp -d "$TMP_ROOT/glerr.XXXXXX")"
+  printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$bd/gitleaks"; chmod +x "$bd/gitleaks"
+  PATH="$bd:$PATH" run_hook pre-bash "$(pre_json 'git add . && git commit -m x')"; deny; assert_matches 'gitleaks failed'; }
+t_bp_cd_other_repo_while_cwd_main() { mkrepo; local r="$PWD" p; p="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"
+  git clone -q "$r" "$p/o"; git -C "$p/o" switch -q -c feat; git -C "$p/o" config user.name t; git -C "$p/o" config user.email t@example.com
+  pb "cd $p/o && git commit --allow-empty -m x"; deny; }  # known trade-off: fail-closed
+# must still pass
+t_bp_ok_heredoc_commit() { mkrepo; feature
+  pb "git commit -m \"\$(cat <<'EOF'${NL}fix: avoid ((x)) and \$'a' and push --force${NL}EOF${NL})\""; assert_empty; }
+t_bp_ok_msg_with_push() { mkrepo; feature; pb 'git commit -m "docs: explain push --force and (( x ))"'; assert_empty; }
+t_bp_ok_add_all_commit() { mkrepo; feature; echo x > n.txt; pb 'git add -A && git commit -m "x"'; assert_empty; }
+t_bp_ok_cd_sub_commit() { mkrepo; feature; mkdir sub; echo x > sub/n.txt; pb 'cd sub && git commit -m x'; assert_empty; }
+
 for c in \
   t_pb_gitleaks_hit t_pb_gitleaks_clean t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
   t_stop_active_flag t_stop_49_lines t_stop_50_lines t_stop_same_again t_stop_plus_50_more t_stop_untracked_60 \
@@ -235,8 +273,9 @@ for c in \
   t_pb_sh_c_push_f t_pb_push_plus_refspec t_pb_unknown_default_branch_ok t_pb_dash_filename t_pb_staged_then_removed \
   t_pb_json_control_char t_stop_partial_commit_rebaselines t_stop_many_untracked_fast t_pb_no_git_fast \
   t_pb_cd_subst_toplevel t_pb_cd_var_path t_pb_git_C_tilde_force t_pb_heredoc_apostrophe t_pb_heredoc_text_no_false_deny \
-  t_pb_if_cd_commit t_pb_dquote_subst_push t_pb_gitleaks_error_not_hit t_pb_rm_committed_env_ok t_pb_placeholder_ok \
-  t_pb_many_staged_fast t_pb_cdpath_valid_json t_ss_no_default_branch_text
+  t_pb_if_cd_commit t_pb_dquote_subst_push t_pb_rm_committed_env_ok t_pb_placeholder_ok \
+  t_pb_many_staged_fast t_pb_cdpath_valid_json t_ss_no_default_branch_text \
+  t_bp_c1_arith_cmd t_bp_c2_heredoc_in_subst t_bp_c3_ansi_c_quote t_bp_c4_false_and_cd t_bp_c5_cd_in_pipe t_bp_c6_cd_dash t_bp_c7_git_dir t_bp_c8_var_command t_bp_c9_arith_for t_bp_s1_add_f_ignored t_bp_s2_add_nul_file t_bp_s3_staged_nul_file t_bp_s4_false_and_cd_commit t_bp_s5_commit_on_default t_bp_r_arith_bracket t_bp_r_git_dir_env t_bp_r_alias_push_force t_bp_r_ansi_c_git t_bp_gitleaks_rc1_deny t_bp_cd_other_repo_while_cwd_main t_bp_ok_heredoc_commit t_bp_ok_msg_with_push t_bp_ok_add_all_commit t_bp_ok_cd_sub_commit
 do run_case "$c"; done
 
 echo "Summary: $PASSN passed, $FAILN failed, $((PASSN+FAILN)) total"

@@ -58,6 +58,24 @@ All hooks go quiet in that repo. Set it back to `true` (or unset it) to turn it 
 - Blocked secrets are never printed.
 - Merged branches are deleted with `git branch -d` only, which refuses to delete unmerged work.
 
+## Threat model
+
+The safety hook guards against Claude **making a mistake**, not against a malicious prompt injection. It reads the shell command with a small parser. If the command mentions `push`, `commit`, `reset` or `clean` and uses a form the parser cannot verify, it is **denied** (fail-closed) and Claude is told to rewrite it in plain form. Forms that are denied:
+
+- ANSI-C quotes `$'...'`, arithmetic `((` and `$[`
+- a variable as the command name (`$g push`, `${g}t push`)
+- `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=`
+- `git -c alias.x=...`
+
+Known limits of this approach:
+
+- Dynamic constructs in a command that contains none of those four words (for example `eval` with a string built from pieces) are not checked.
+- A file that is created by another command earlier in the same command line and then committed is not scanned. Only `git add` before `git commit` is followed.
+- Every git action is checked against both the current directory and the directory it `cd`s to. If the current repo is on the default branch, `cd ~/other-repo && git commit` is blocked even when the other repo is fine.
+- The `git add` look-ahead and the `gitleaks` check ignore file names with unusual quoting.
+- Aliases defined earlier with `git config alias.x` are not followed.
+- If `gitleaks` is installed but exits with an error, the commit is blocked until you fix it or run `git config autopilot.enabled false`.
+
 ## Known limits
 
 - Windows is untested. The hooks are bash scripts and need Git Bash.

@@ -68,6 +68,13 @@ autopilot-git/
 - 含 `git reset --hard`、`git clean -f` → deny,提示改用 time-machine。
 - deny 格式:`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}`。
 
+#### 威脅模型 / 已知限制
+- 防的是 agent 「誤用」,不防惡意 prompt injection。hook 用小型解析器讀 shell 命令;看不懂的寫法一律 fail-closed deny,理由請 agent 改用簡單寫法。
+- 原始字串 pre-gate(在 awk 解析前、沒有字面 `git` 也要跑):命令含 `push`/`commit`/`reset`/`clean` 任一字,且含 `$'`、`((`、`$[`、命令位置的變數展開、`--git-dir`/`--work-tree`/`GIT_DIR=`/`GIT_WORK_TREE=`、`-c alias.` → deny。比對前先去掉 heredoc 內容與一般 `-m "..."`/`-m '...'`(不含 `$`/反引號)的訊息文字,所以正常 commit 訊息提到這些字不會被擋。
+- 每個 git 動作同時對 HOOK_CWD 與解析出的 cd/`-C` 目錄各評估,任一 deny 即 deny(取捨:HOOK_CWD 在 main 時 `cd 別的 repo && git commit` 會被擋)。
+- 機密掃描用 `grep -a`(含 NUL 檔);同一命令內 `git add <args>` 在 commit 前,用 `git add --dry-run <args>` 取得會加入的檔(含 `-f` 的 ignored 檔)一併掃。gitleaks exit 0 通過、99 視為命中、其他 → deny。
+- 不處理:不含上述危險字的動態構造(`eval` 拼字等)、commit 前由其他命令產生含機密的檔、`git config alias.x` 事先定義別名、特殊引號檔名的 add look-ahead、add -f 的 ignored 檔不進 gitleaks。
+
 ### skills/wrap-up(觸發:Claude 判斷功能完成,或使用者說「好了/收工/done/ship it」)
 1. 確認改動已 commit 在工作分支上。
 2. 派 `reviewer` agent 審分支 diff;Claude 逐條查證;嚴重問題自修 → 重審,最多 2 輪;仍不過 → 白話說明卡點、停。

@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 ap_read_stdin
 case "$AP_IN" in
-  *git*) ;;
+  *git*|*push*|*commit*|*reset*|*clean*) ;;
   *) exit 0 ;;
 esac
 
@@ -17,11 +17,45 @@ HOOK_CWD="$(pwd)"
 cmd="$(ap_json_field command)"
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
-  *git*) ;;
+  *git*|*push*|*commit*|*reset*|*clean*) ;;
   *) exit 0 ;;
 esac
 
-# Emit pairs of lines (ACTION, target_dir) for git push/reset/clean/commit invocations,
+# Raw-string pre-gate, independent of the awk parser: deny shell constructs the parser cannot
+# follow when the command also mentions a dangerous git verb. Threat model: accidents, not attackers.
+# Heredoc bodies and plain -m "..." / -m '...' messages are dropped first so normal commits pass.
+unverifiable_construct() {
+  local s why=""
+  s="$(printf '%s\n' "$1" | LC_ALL=C awk '
+    hdn > 0 { line = $0; if (hds[1]) sub(/^\t+/, "", line)
+              if (line == hdd[1]) { for (j = 1; j < hdn; j++) { hdd[j] = hdd[j+1]; hds[j] = hds[j+1] } hdn-- }
+              next }
+    { print; l = $0; gsub(/<<</, "", l)
+      while (match(l, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+        d = substr(l, RSTART, RLENGTH); l = substr(l, RSTART + RLENGTH)
+        hdn++; hds[hdn] = (d ~ /^<<-/); sub(/^<<-?[ \t]*["\047\\]?/, "", d); hdd[hdn] = d
+      } }
+  ' | LC_ALL=C sed -E -e 's/(^|[[:space:]])(-[A-Za-z]*m|--message=?)[[:space:]]*"[^"$`]*"/\1/g' \
+                      -e "s/(^|[[:space:]])(-[A-Za-z]*m|--message=?)[[:space:]]*'[^']*'/\\1/g")"
+  printf '%s' "$s" | LC_ALL=C grep -Eq '(^|[^A-Za-z0-9_])(push|commit|reset|clean)([^A-Za-z0-9_]|$)' || return 1
+  gate_has() { printf '%s' "$s" | LC_ALL=C grep -Eq -- "$1"; }
+  if gate_has "\\\$'"; then why="ANSI-C quote \$'"
+  elif gate_has '\(\('; then why="arithmetic (("
+  elif gate_has '\$\['; then why="arithmetic \$["
+  elif gate_has '(^|[;&|(])[[:space:]]*((then|do|else|elif|if|while|until|!|time|command|exec|\{)[[:space:]]+)*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*"?\$'; then why="variable in command position"
+  elif gate_has '--git-dir|--work-tree|GIT_DIR=|GIT_WORK_TREE='; then why="git-dir/work-tree override"
+  elif gate_has '-c[[:space:]]*["'"'"']?alias\.'; then why="git alias definition"
+  fi
+  [ -n "$why" ] || return 1
+  printf '%s' "$why"
+}
+if ap_in_repo && ! ap_enabled; then exit 0; fi
+if why="$(unverifiable_construct "$cmd")"; then
+  ap_deny "autopilot-git: command uses a shell construct the safety check can't verify ($why); rewrite it in plain form (plain git commands, no variables or quoting tricks as the command name)."
+  exit 0
+fi
+
+# Emit triples of lines (ACTION, target_dir, args) for git push/reset/clean/commit/add invocations,
 # resolving preceding `cd <dir>` and `git -C <dir>` and descending into `sh -c "..."`.
 parse_git_actions() {
   printf '%s' "$1" | LC_ALL=C awk '
@@ -33,8 +67,8 @@ parse_git_actions() {
       if (base == "") return "/" d
       return base "/" d
     }
-    function emit(kind, dir) {
-      printf "%s\n%s\n", kind, dir
+    function emit(kind, dir, args) {
+      printf "%s\n%s\n%s\n", kind, dir, args
     }
     function flush_word() {
       if (has_word) {
@@ -45,11 +79,12 @@ parse_git_actions() {
       }
     }
     # Find matching ) for $( or $(( starting at pos (index of opening paren).
-    function find_subst_end(str, pos, len,   p, ch, sub_sq, sub_dq, paren_d) {
+    function find_subst_end(str, pos, len,   p, ch, sub_sq, sub_dq, paren_d, hd_pend, hd_d, hd_st, ls, line) {
       p = pos + 1
       paren_d = 1
       sub_sq = 0
       sub_dq = 0
+      hd_pend = 0
       while (p <= len && paren_d > 0) {
         ch = substr(str, p, 1)
         if (sub_sq) {
@@ -75,6 +110,30 @@ parse_git_actions() {
             p = find_bt_end(str, p, len)
           } else if (ch == "#" && (p == pos + 1 || substr(str, p - 1, 1) ~ /[ \t\n;(|&]/)) {
             while (p <= len && substr(str, p, 1) != "\n") p++
+          } else if (ch == "<" && substr(str, p + 1, 1) == "<" && substr(str, p + 2, 1) != "<") {
+            # heredoc inside $( ): remember delimiter, skip its body at the next newline.
+            p += 2
+            hd_st = 0
+            if (substr(str, p, 1) == "-") { hd_st = 1; p++ }
+            while (p <= len && substr(str, p, 1) ~ /[ \t]/) p++
+            hd_d = ""
+            while (p <= len && substr(str, p, 1) !~ /[ \t\n;&|()<>]/) {
+              ch = substr(str, p, 1)
+              if (ch != "\047" && ch != "\"" && ch != "\\") hd_d = hd_d ch
+              p++
+            }
+            hd_pend = (hd_d != "")
+            p--
+          } else if (ch == "\n" && hd_pend) {
+            hd_pend = 0
+            while (p < len) {
+              p++
+              ls = p
+              while (p <= len && substr(str, p, 1) != "\n") p++
+              line = substr(str, ls, p - ls)
+              if (hd_st) sub(/^\t+/, "", line)
+              if (line == hd_d) break
+            }
           } else if (ch == "(") {
             paren_d++
           } else if (ch == ")") {
@@ -239,6 +298,11 @@ parse_git_actions() {
             }
           } else if (subcmd == "commit") {
             emit("COMMIT", git_dir)
+          } else if (subcmd == "add") {
+            # args joined by \037 so the shell side can split them back
+            joined = ""
+            for (m = k + 1; m <= nw; m++) joined = joined (m > k + 1 ? "\037" : "") w[m]
+            emit("ADD", git_dir, joined)
           }
           break
         }
@@ -474,7 +538,7 @@ emit_worktree_targets() {
         printf './%s\0' "$f"
       fi
     done
-  } | LC_ALL=C xargs -0 -r grep -IlE -- "$secret_ere" 2>/dev/null
+  } | LC_ALL=C xargs -0 -r grep -alE -- "$secret_ere" 2>/dev/null
 }
 
 emit_staged_targets() {
@@ -485,7 +549,7 @@ emit_staged_targets() {
       emit_sensitive_name "$f" && continue
       printf '%s\0' "$f"
     done
-  } | LC_ALL=C xargs -0 -r git --literal-pathspecs grep --cached -IlE -e "$secret_ere" -- 2>/dev/null
+  } | LC_ALL=C xargs -0 -r git --literal-pathspecs grep --cached -alE -e "$secret_ere" -- 2>/dev/null
 }
 
 check_commit() {
@@ -522,6 +586,7 @@ check_commit() {
     emit_worktree_targets < <(
       git diff --name-only --diff-filter=d -z "$head_ref" 2>/dev/null
       git ls-files --others --exclude-standard -z 2>/dev/null
+      [ -z "$added_files" ] || printf '%s' "$added_files" | tr '\n' '\0'
     )
   )
 
@@ -549,6 +614,9 @@ check_commit() {
     } 2>/dev/null | gitleaks stdin --no-banner --redact -l fatal --exit-code 99 >/dev/null 2>&1 || rc=$?
     if [ "$rc" -eq 99 ]; then
       add_hit "changed files" "secret found by gitleaks"
+    elif [ "$rc" -ne 0 ]; then
+      ap_deny "autopilot-git: gitleaks failed (exit ${rc}); fix gitleaks or disable the check with: git config autopilot.enabled false"
+      exit 0
     fi
   fi
 
@@ -558,45 +626,56 @@ check_commit() {
   fi
 }
 
-while IFS= read -r action && IFS= read -r target_dir; do
-  cd "$HOOK_CWD" || continue
-  if [ -n "$target_dir" ]; then
-    case "$target_dir" in
-      *'$'*|*'`'*|?*~*)
-        # Unresolved variable/substitution or non-leading tilde: keep HOOK_CWD.
+added_files=""
+while IFS= read -r action && IFS= read -r target_dir && IFS= read -r action_args; do
+  # Evaluate against HOOK_CWD and (if different) the resolved cd/-C dir; any deny wins.
+  for tdir in . ${target_dir:+"$target_dir"}; do
+    cd "$HOOK_CWD" || continue
+    if [ -n "$tdir" ]; then
+      case "$tdir" in
+        *'$'*|*'`'*|?*~*)
+          # Unresolved variable/substitution or non-leading tilde: keep HOOK_CWD.
+          ;;
+        '~')
+          cd "${HOME:-$HOOK_CWD}" 2>/dev/null || cd "$HOOK_CWD" || continue
+          ;;
+        '~/'*)
+          cd "${HOME:-$HOOK_CWD}/${tdir#~/}" 2>/dev/null || cd "$HOOK_CWD" || continue
+          ;;
+        *)
+          cd "$tdir" 2>/dev/null || cd "$HOOK_CWD" || continue
+          ;;
+      esac
+    fi
+    ap_in_repo || continue
+    ap_enabled || continue
+    add_cwd="$PWD"
+    ap_cd_toplevel || continue
+
+    case "$action" in
+      PUSH_FORCE)
+        ap_deny "Force pushing is blocked by autopilot-git to protect shared history. Use a normal 'git push' instead (or pull/merge first if rejected)."
+        exit 0
         ;;
-      '~')
-        cd "${HOME:-$HOOK_CWD}" 2>/dev/null || cd "$HOOK_CWD" || continue
+      RESET_HARD)
+        ap_deny "Destructive command 'git reset --hard' is blocked by autopilot-git so you do not lose work. Use the time-machine skill instead to restore safely."
+        exit 0
         ;;
-      '~/'*)
-        cd "${HOME:-$HOOK_CWD}/${target_dir#~/}" 2>/dev/null || cd "$HOOK_CWD" || continue
+      CLEAN_FORCE)
+        ap_deny "Destructive command 'git clean -f' is blocked by autopilot-git so you do not lose untracked files. Use the time-machine skill instead to restore safely."
+        exit 0
         ;;
-      *)
-        cd "$target_dir" 2>/dev/null || cd "$HOOK_CWD" || continue
+      ADD)
+        # Remember what `git add` would stage (incl. ignored files with -f) so the next commit scans them.
+        case "$cmd" in *commit*) ;; *) continue ;; esac
+        oldifs="$IFS"; IFS=$'\037'; set -f; add_argv=($action_args); set +f; IFS="$oldifs"
+        added_files="${added_files}$(cd "$add_cwd" && git add --dry-run "${add_argv[@]}" 2>/dev/null </dev/null | sed -n "s/^add '\(.*\)'\$/\1/p")"$'\n'
+        ;;
+      COMMIT)
+        check_commit
         ;;
     esac
-  fi
-  ap_in_repo || continue
-  ap_enabled || continue
-  ap_cd_toplevel || continue
-
-  case "$action" in
-    PUSH_FORCE)
-      ap_deny "Force pushing is blocked by autopilot-git to protect shared history. Use a normal 'git push' instead (or pull/merge first if rejected)."
-      exit 0
-      ;;
-    RESET_HARD)
-      ap_deny "Destructive command 'git reset --hard' is blocked by autopilot-git so you do not lose work. Use the time-machine skill instead to restore safely."
-      exit 0
-      ;;
-    CLEAN_FORCE)
-      ap_deny "Destructive command 'git clean -f' is blocked by autopilot-git so you do not lose untracked files. Use the time-machine skill instead to restore safely."
-      exit 0
-      ;;
-    COMMIT)
-      check_commit
-      ;;
-  esac
+  done
 done < <(parse_git_actions "$cmd")
 
 exit 0
