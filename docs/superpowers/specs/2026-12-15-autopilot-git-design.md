@@ -1,4 +1,4 @@
-# git-autopilot — 讓 vibe coder 不用懂 git 的 Claude Code plugin(v0.1 計畫)
+# autopilot-git — 讓 vibe coder 不用懂 git 的 Claude Code plugin(v0.1 計畫)
 
 ## Context
 
@@ -7,9 +7,9 @@
 **已存在的東西(誠實面對)**:自動 commit 類已有 branch-lifecycle(每輪 commit+自動 merge,~10★)、shipit、Claude-Code-Guardrails(53★)、多個 savepoint 類存檔工具;跨模型審查有 openai/codex-plugin-cc(官方,只 Codex)、claude-prism、dispatch。內建 `/ship` 只支援 GitHub+`gh`、要手動打、規定不 merge。(以上只看搜尋摘要,沒開 repo 讀程式碼,信心中。)
 **還沒人做好的空白 = 這個 plugin 的賣點**:①白話 UX(新手看得懂的 commit、衝突說明、時光機)②merge 前審查關卡(自修→問一次→merge)③不需要 GitHub。
 
-**名字**:`git-autopilot`(白話:git 自動駕駛)。`savepoint` 撞名嚴重(884js 等多個同類工具 + npm 已占);`git-butler` 會跟知名工具 GitButler 混淆。git-autopilot 撞名**未查** → 實作第 1 步。
+**名字**:`autopilot-git`(白話:git 自動駕駛(autopilot-git))。`savepoint` 撞名嚴重(884js 等多個同類工具 + npm 已占);`git-butler` 會跟知名工具 GitButler 混淆。autopilot-git 撞名**未查** → 實作第 1 步。
 
-**位置**:`~/IanLin/Projects/git-autopilot`(新 git repo)。上傳公開 GitHub 不在本計畫內,做完另外問。
+**位置**:`~/IanLin/Projects/autopilot-git`(新 git repo)。上傳公開 GitHub 不在本計畫內,做完另外問。
 
 ## 決策表(grill-me 定案)
 
@@ -33,7 +33,7 @@
 ## 架構(plugin 檔案)
 
 ```
-git-autopilot/
+autopilot-git/
   .claude-plugin/plugin.json        # 只需 name/description/version
   .claude-plugin/marketplace.json   # repo 自己就是 marketplace,source "./"
   hooks/hooks.json                  # {"hooks":{SessionStart, Stop, PreToolUse(matcher "Bash")}}
@@ -82,8 +82,8 @@ git-autopilot/
 
 ## 實作步驟
 
-0. 核准後:問使用者要不要把決策表存進 vault(`03-Resources/git-autopilot 決策.md`,照 Templates/Decision.md);建 `~/IanLin/Projects/git-autopilot`、`git init`,設計寫進 `docs/superpowers/specs/2026-12-15-git-autopilot-design.md` 並 commit;再用 superpowers:writing-plans 拆成 TDD 任務。
-1. 查 `git-autopilot` 撞名(GitHub/marketplace/npm);撞了改 `autopilot-git`。
+0. 核准後:問使用者要不要把決策表存進 vault(`03-Resources/autopilot-git 決策.md`,照 Templates/Decision.md);建 `~/IanLin/Projects/autopilot-git`、`git init`,設計寫進 `docs/superpowers/specs/2026-12-15-autopilot-git-design.md` 並 commit;再用 superpowers:writing-plans 拆成 TDD 任務。
+1. 查 `autopilot-git` 撞名(GitHub/marketplace/npm);撞了改 `autopilot-git`。
 2. **Spike(丟棄式)**:用一個 echo hook 實際看 PreToolUse/Stop/SessionStart 的 stdin 長什麼樣,確認 `tool_input.command` 欄位、串接指令在 stdin 裡的樣子。結果決定 grep 寫法。
 3. 先寫 `tests/run.sh` 的案例(會失敗),再寫 `lib.sh` + 三個 hook 腳本直到全過。
 4. 寫 `agents/reviewer.md`、兩個 SKILL.md(description 寫好觸發詞,中英都有)。
@@ -109,5 +109,5 @@ v0.2(不在本次):偵測 `codex`/`agy` 平行審查(agy headless 是否唯讀�
 
 - `bash tests/run.sh`:每個案例建暫存 repo、用 fixture JSON 從 stdin 餵 hook 腳本、斷言輸出(AC-1~5、9 的 hook 部分全自動)。
 - `claude plugin validate .`
-- 端到端:`claude --plugin-dir ~/IanLin/Projects/git-autopilot` 在一個暫存小專案實跑 AC-1~8,記錄每步結果。
+- 端到端:`claude --plugin-dir ~/IanLin/Projects/autopilot-git` 在一個暫存小專案實跑 AC-1~8,記錄每步結果。
 - 已知驗不了:Windows(沒機器)、skill 自動觸發的穩定度(只能多跑幾次觀察,靠改 description 調)。
