@@ -60,18 +60,22 @@ All hooks go quiet in that repo. Set it back to `true` (or unset it) to turn it 
 
 ## Threat model
 
-The safety hook guards against Claude **making a mistake**, not against a malicious prompt injection. It reads the shell command with a small parser. If the command mentions `push`, `commit`, `reset` or `clean` and uses a form the parser cannot verify, it is **denied** (fail-closed) and Claude is told to rewrite it in plain form. Forms that are denied:
+The safety hook guards against Claude **making a mistake**, not against a malicious prompt injection or deliberate obfuscation (building command names from variables, `eval` tricks). It reads the shell command with a small parser. If the command mentions `push`, `commit`, `reset` or `clean` and uses a form the parser cannot verify, it is **denied** (fail-closed) and Claude is told to rewrite it in plain form. Forms that are denied:
 
-- ANSI-C quotes `$'...'`, arithmetic `((` and `$[`
-- a variable as the command name (`$g push`, `${g}t push`)
+- ANSI-C quotes `$'...'`
+- arithmetic `((` or `$[` when the command also contains `<<` (a shift can be mistaken for a heredoc); plain `$((2+2))` is fine
+- a variable as the whole command name (`$g push`, `${g}t push`); `$HOME/bin/tool` and `"$(...)"/script.sh` are fine
 - `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=`
 - `git -c alias.x=...`
+- `git add -e/-p/-i` chained with `git commit`
 
 Known limits of this approach:
 
-- Dynamic constructs in a command that contains none of those four words (for example `eval` with a string built from pieces) are not checked.
-- A file that is created by another command earlier in the same command line and then committed is not scanned. Only `git add` before `git commit` is followed.
-- Every git action is checked against both the current directory and the directory it `cd`s to. If the current repo is on the default branch, `cd ~/other-repo && git commit` is blocked even when the other repo is fine.
+- This check only runs when the current directory is an enabled repo, or the command contains `cd`/`pushd` into a repo (or a path it cannot resolve), `-C`, `--git-dir`, `--work-tree`, `GIT_DIR` or `GIT_WORK_TREE`. In a disabled repo or a folder that is not a repo, it stays quiet.
+- Dynamic constructs in a command that contains none of the four words (for example `eval` with a string built from pieces) are not checked.
+- A file created by another command earlier in the same command line and then committed is not scanned. Only `git add` before `git commit` is followed.
+- Each git action is checked against the current directory and, if the command changed directory (`cd`, `git -C`), also against that directory; either one can block. If the current repo is on the default branch, `cd ~/other-repo && git commit` is blocked even when the other repo is fine.
+- A multi-line `git commit -m "..."` whose text contains one of the construct words above (for example `((` or `--git-dir`) is blocked by mistake. Write the message with a heredoc: `git commit -m "$(cat <<'EOF' ... EOF)"`.
 - The `git add` look-ahead and the `gitleaks` check ignore file names with unusual quoting.
 - Aliases defined earlier with `git config alias.x` are not followed.
 - If `gitleaks` is installed but exits with an error, the commit is blocked until you fix it or run `git config autopilot.enabled false`.

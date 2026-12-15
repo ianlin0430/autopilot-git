@@ -31,6 +31,16 @@ unverifiable_construct() {
               if (line == hdd[1]) { for (j = 1; j < hdn; j++) { hdd[j] = hdd[j+1]; hds[j] = hds[j+1] } hdn-- }
               next }
     { print; l = $0; gsub(/<<</, "", l)
+      # ignore << inside closed quotes (keeping heredoc delimiters) and ((...)) / $[...]
+      out = ""
+      while ((q = match(l, /["\047]/)) > 0) {
+        qc = substr(l, q, 1); pre = substr(l, 1, q - 1); e = index(substr(l, q + 1), qc)
+        if (e == 0) break
+        if (pre ~ /<<-?[ \t]*$/) { out = out pre substr(l, q, e + 1) } else { out = out pre }
+        l = substr(l, q + e + 1)
+      }
+      l = out l
+      gsub(/\$?\(\([^)]*\)\)/, "", l); gsub(/\$\[[^]]*\]/, "", l)
       while (match(l, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
         d = substr(l, RSTART, RLENGTH); l = substr(l, RSTART + RLENGTH)
         hdn++; hds[hdn] = (d ~ /^<<-/); sub(/^<<-?[ \t]*["\047\\]?/, "", d); hdd[hdn] = d
@@ -40,17 +50,38 @@ unverifiable_construct() {
   printf '%s' "$s" | LC_ALL=C grep -Eq '(^|[^A-Za-z0-9_])(push|commit|reset|clean)([^A-Za-z0-9_]|$)' || return 1
   gate_has() { printf '%s' "$s" | LC_ALL=C grep -Eq -- "$1"; }
   if gate_has "\\\$'"; then why="ANSI-C quote \$'"
-  elif gate_has '\(\('; then why="arithmetic (("
-  elif gate_has '\$\['; then why="arithmetic \$["
-  elif gate_has '(^|[;&|(])[[:space:]]*((then|do|else|elif|if|while|until|!|time|command|exec|\{)[[:space:]]+)*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*"?\$'; then why="variable in command position"
+  elif gate_has '<<' && gate_has '\(\('; then why="arithmetic (("
+  elif gate_has '<<' && gate_has '\$\['; then why="arithmetic \$["
+  elif gate_has '(^|[;&|(])[[:space:]]*((then|do|else|elif|if|while|until|!|time|command|exec|\{)[[:space:]]+)*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*"?\$([A-Za-z_0-9]+"?([^/A-Za-z0-9_"]|$)|\{[A-Za-z_0-9]+\}"?([^/]|$))'; then why="variable in command position"
   elif gate_has '--git-dir|--work-tree|GIT_DIR=|GIT_WORK_TREE='; then why="git-dir/work-tree override"
   elif gate_has '-c[[:space:]]*["'"'"']?alias\.'; then why="git alias definition"
   fi
   [ -n "$why" ] || return 1
   printf '%s' "$why"
 }
-if ap_in_repo && ! ap_enabled; then exit 0; fi
-if why="$(unverifiable_construct "$cmd")"; then
+# Run the gate only where it can matter: in an enabled repo, or when the command can reach another one.
+cd_may_reach_repo() {
+  local a
+  while IFS= read -r a; do
+    a="${a//[\"\']/}"
+    case "$a" in
+      *'$'*|*'`'*) return 0 ;;
+      '~') a="${HOME:-/}" ;;
+      '~/'*) a="${HOME:-}/${a#\~/}" ;;
+    esac
+    [ -d "$a" ] && [ "$(cd "$a" 2>/dev/null && git rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ] && return 0
+  done < <(printf '%s\n' "$1" | LC_ALL=C grep -Eo '(^|[^A-Za-z0-9_])(cd|pushd)[[:space:]]+[^[:space:];&|)]+' | awk '{ print $NF }')
+  return 1
+}
+gate_on=""
+if ap_in_repo && ap_enabled; then gate_on=1
+else
+  case "$cmd" in
+    *-C*|*--git-dir*|*--work-tree*|*GIT_DIR*|*GIT_WORK_TREE*) gate_on=1 ;;
+    *cd*|*pushd*) cd_may_reach_repo "$cmd" && gate_on=1 ;;
+  esac
+fi
+if [ -n "$gate_on" ] && why="$(unverifiable_construct "$cmd")"; then
   ap_deny "autopilot-git: command uses a shell construct the safety check can't verify ($why); rewrite it in plain form (plain git commands, no variables or quoting tricks as the command name)."
   exit 0
 fi
@@ -79,7 +110,8 @@ parse_git_actions() {
       }
     }
     # Find matching ) for $( or $(( starting at pos (index of opening paren).
-    function find_subst_end(str, pos, len,   p, ch, sub_sq, sub_dq, paren_d, hd_pend, hd_d, hd_st, ls, line) {
+    function find_subst_end(str, pos, len,   p, ch, sub_sq, sub_dq, paren_d, hd_pend, hd_d, hd_st, ls, line, arith) {
+      arith = (substr(str, pos + 1, 1) == "(")
       p = pos + 1
       paren_d = 1
       sub_sq = 0
@@ -110,7 +142,7 @@ parse_git_actions() {
             p = find_bt_end(str, p, len)
           } else if (ch == "#" && (p == pos + 1 || substr(str, p - 1, 1) ~ /[ \t\n;(|&]/)) {
             while (p <= len && substr(str, p, 1) != "\n") p++
-          } else if (ch == "<" && substr(str, p + 1, 1) == "<" && substr(str, p + 2, 1) != "<") {
+          } else if (!arith && ch == "<" && substr(str, p + 1, 1) == "<" && substr(str, p + 2, 1) != "<") {
             # heredoc inside $( ): remember delimiter, skip its body at the next newline.
             p += 2
             hd_st = 0
@@ -380,6 +412,15 @@ parse_git_actions() {
                 flush_word()
                 handle_segment()
               }
+            } else if ((c == "(" && substr(s, i + 1, 1) == "(") || (c == "$" && substr(s, i + 1, 1) == "[")) {
+              # arithmetic: its << is a shift, not a heredoc; skip to the matching close.
+              ar_o = (c == "(" ? "(" : "["); ar_c = (c == "(" ? ")" : "]"); ar_d = 0
+              for (; i <= n; i++) {
+                ar_ch = substr(s, i, 1)
+                if (ar_ch == ar_o) ar_d++
+                else if (ar_ch == ar_c && --ar_d <= 0) break
+              }
+              if (c == "(" ) { flush_word(); handle_segment() }
             } else if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
               flush_word()
               p = i + 2
@@ -668,6 +709,18 @@ while IFS= read -r action && IFS= read -r target_dir && IFS= read -r action_args
       ADD)
         # Remember what `git add` would stage (incl. ignored files with -f) so the next commit scans them.
         case "$cmd" in *commit*) ;; *) continue ;; esac
+        for a in $(printf '%s' "$action_args" | tr '\037' ' '); do
+          a_bad=""
+          case "$a" in
+            --edit|--patch|--interactive) a_bad=1 ;;
+            --*|[!-]*) ;;
+            -*[epi]*) a_bad=1 ;;
+          esac
+          if [ -n "$a_bad" ]; then
+            ap_deny "autopilot-git: 'git add $a' is interactive and cannot be checked before the commit; stage files non-interactively (git add <files>) and then commit."
+            exit 0
+          fi
+        done
         oldifs="$IFS"; IFS=$'\037'; set -f; add_argv=($action_args); set +f; IFS="$oldifs"
         added_files="${added_files}$(cd "$add_cwd" && git add --dry-run "${add_argv[@]}" 2>/dev/null </dev/null | sed -n "s/^add '\(.*\)'\$/\1/p")"$'\n'
         ;;

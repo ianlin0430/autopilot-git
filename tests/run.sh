@@ -261,6 +261,23 @@ t_bp_ok_msg_with_push() { mkrepo; feature; pb 'git commit -m "docs: explain push
 t_bp_ok_add_all_commit() { mkrepo; feature; echo x > n.txt; pb 'git add -A && git commit -m "x"'; assert_empty; }
 t_bp_ok_cd_sub_commit() { mkrepo; feature; mkdir sub; echo x > sub/n.txt; pb 'cd sub && git commit -m x'; assert_empty; }
 
+# ---------- regression (bypass review round 2) ----------
+mkother() { local o; o="$(mktemp -d "$TMP_ROOT/oth.XXXXXX")"; git -C "$o" -c init.defaultBranch=main init -q .; printf '%s' "$o"; }
+t_bp2_shift_alpha_arith() { mkrepo; feature; pb "((mask = 1<<bits))${NL}git push --force"; deny; }
+t_bp2_shift_alpha_for() { mkrepo; feature; pb "for ((i=0;i<1<<n;i++)); do :; done${NL}git reset --hard HEAD~1"; deny; }
+t_bp2_shift_alpha_bracket() { mkrepo; feature; pb "x=\$[1<<n]${NL}git push --force"; deny; }
+t_bp2_shift_in_squote() { mkrepo; feature; pb "echo 'a<<EOF'${NL}g=git; \$g push --force"; deny; }
+t_bp2_cwd_disabled_cd_other() { mkrepo; disable; local o; o="$(mkother)"; pb "cd $o && git push --force"; deny; }
+t_bp2_cwd_disabled_git_C_other() { mkrepo; disable; local o; o="$(mkother)"; pb "git -C $o reset --hard"; deny; }
+t_bp2_cwd_disabled_gate_quiet() { mkrepo; feature; disable; pb 'g=git; $g push --force'; assert_empty; }
+t_bp2_add_edit_commit() { mkrepo; feature; echo x > t.txt; pb 'git add -e t.txt && git commit -m x'; deny; }
+t_bp2_add_patch_combined_commit() { mkrepo; feature; echo x > t.txt; pb 'git add -fp t.txt && git commit -m x'; deny; }
+t_bp2_ok_arith_echo_commit() { mkrepo; feature; pb 'echo $((2+2)) && git commit -m x'; assert_empty; }
+t_bp2_ok_subst_cmd_path() { mkrepo; feature; pb '"$(git rev-parse --show-toplevel)"/scripts/test.sh && git push'; assert_empty; }
+t_bp2_ok_home_path_cmd() { mkrepo; feature; pb '$HOME/.local/bin/ruff check . && git commit -m x'; assert_empty; }
+t_bp2_ok_norepo_var_cmd() { local d; d="$(mktemp -d "$TMP_ROOT/case.XXXXXX")"; cd "$d" || exit 1; pb 'cd /tmp && CC=gcc $MAKE clean'; assert_empty; }
+t_bp2_multiline_msg_construct_denied() { mkrepo; feature; pb "git commit -m \"fix: parser${NL}${NL}- handle ((x)) and --git-dir in hooks\""; deny; }  # known false positive: use heredoc
+
 for c in \
   t_pb_gitleaks_hit t_pb_gitleaks_clean t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
   t_stop_active_flag t_stop_49_lines t_stop_50_lines t_stop_same_again t_stop_plus_50_more t_stop_untracked_60 \
@@ -275,7 +292,8 @@ for c in \
   t_pb_cd_subst_toplevel t_pb_cd_var_path t_pb_git_C_tilde_force t_pb_heredoc_apostrophe t_pb_heredoc_text_no_false_deny \
   t_pb_if_cd_commit t_pb_dquote_subst_push t_pb_rm_committed_env_ok t_pb_placeholder_ok \
   t_pb_many_staged_fast t_pb_cdpath_valid_json t_ss_no_default_branch_text \
-  t_bp_c1_arith_cmd t_bp_c2_heredoc_in_subst t_bp_c3_ansi_c_quote t_bp_c4_false_and_cd t_bp_c5_cd_in_pipe t_bp_c6_cd_dash t_bp_c7_git_dir t_bp_c8_var_command t_bp_c9_arith_for t_bp_s1_add_f_ignored t_bp_s2_add_nul_file t_bp_s3_staged_nul_file t_bp_s4_false_and_cd_commit t_bp_s5_commit_on_default t_bp_r_arith_bracket t_bp_r_git_dir_env t_bp_r_alias_push_force t_bp_r_ansi_c_git t_bp_gitleaks_rc1_deny t_bp_cd_other_repo_while_cwd_main t_bp_ok_heredoc_commit t_bp_ok_msg_with_push t_bp_ok_add_all_commit t_bp_ok_cd_sub_commit
+  t_bp_c1_arith_cmd t_bp_c2_heredoc_in_subst t_bp_c3_ansi_c_quote t_bp_c4_false_and_cd t_bp_c5_cd_in_pipe t_bp_c6_cd_dash t_bp_c7_git_dir t_bp_c8_var_command t_bp_c9_arith_for t_bp_s1_add_f_ignored t_bp_s2_add_nul_file t_bp_s3_staged_nul_file t_bp_s4_false_and_cd_commit t_bp_s5_commit_on_default t_bp_r_arith_bracket t_bp_r_git_dir_env t_bp_r_alias_push_force t_bp_r_ansi_c_git t_bp_gitleaks_rc1_deny t_bp_cd_other_repo_while_cwd_main t_bp_ok_heredoc_commit t_bp_ok_msg_with_push t_bp_ok_add_all_commit t_bp_ok_cd_sub_commit \
+  t_bp2_shift_alpha_arith t_bp2_shift_alpha_for t_bp2_shift_alpha_bracket t_bp2_shift_in_squote t_bp2_cwd_disabled_cd_other t_bp2_cwd_disabled_git_C_other t_bp2_cwd_disabled_gate_quiet t_bp2_add_edit_commit t_bp2_add_patch_combined_commit t_bp2_ok_arith_echo_commit t_bp2_ok_subst_cmd_path t_bp2_ok_home_path_cmd t_bp2_ok_norepo_var_cmd t_bp2_multiline_msg_construct_denied
 do run_case "$c"; done
 
 echo "Summary: $PASSN passed, $FAILN failed, $((PASSN+FAILN)) total"

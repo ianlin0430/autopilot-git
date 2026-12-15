@@ -58,6 +58,28 @@ git config autopilot.enabled false
 - 被擋下的機密不會印出來。
 - 合併後只用 `git branch -d` 刪分支,還沒合併的分支它不會刪。
 
+## 威脅模型
+
+這個安全 hook 防的是 Claude「不小心誤用」,不防惡意 prompt injection,也不防刻意混淆(用變數拼指令名、`eval` 之類)。它用一個小解析器讀 shell 命令:命令提到 `push`、`commit`、`reset`、`clean`,又用了解析器看不懂的寫法,就直接**擋下**(fail-closed),請 Claude 改用簡單寫法。會被擋的寫法:
+
+- ANSI-C 引號 `$'...'`
+- 命令同時含 `<<` 時的算術 `((`、`$[`(位移可能被誤認成 heredoc);單純的 `$((2+2))` 不受影響
+- 整個命令名就是變數(`$g push`、`${g}t push`);`$HOME/bin/tool`、`"$(...)"/script.sh` 不擋
+- `--git-dir`、`--work-tree`、`GIT_DIR=`、`GIT_WORK_TREE=`
+- `git -c alias.x=...`
+- `git add -e/-p/-i` 和 `git commit` 串在同一條命令
+
+已知限制:
+
+- 這項檢查只在「目前資料夾是啟用中的 repo」,或命令含 `cd`/`pushd` 進某個 repo(或解析不了的路徑)、`-C`、`--git-dir`、`--work-tree`、`GIT_DIR`、`GIT_WORK_TREE` 時才跑。已停用的 repo 或非 repo 資料夾保持安靜。
+- 命令裡完全不含上述四個字的動態寫法(例如用片段拼出字串再 `eval`)不會檢查。
+- 同一條命令裡,commit 前由其他命令產生的檔不會被掃;只跟蹤 commit 前的 `git add`。
+- 每個 git 動作會對目前資料夾檢查;若命令換過目錄(`cd`、`git -C`),也對那個目錄檢查,任一邊不通過就擋。目前的 repo 在預設分支時,`cd ~/other-repo && git commit` 即使另一個 repo 沒問題也會被擋。
+- 多行的 `git commit -m "..."`,訊息文字含上述構造字(例如 `((`、`--git-dir`)會被誤擋;訊息請改用 heredoc:`git commit -m "$(cat <<'EOF' ... EOF)"`。
+- `git add` 預掃與 `gitleaks` 檢查不處理引號特殊的檔名。
+- 事先用 `git config alias.x` 定義的別名不會被追蹤。
+- 有裝 `gitleaks` 但執行出錯時,commit 會被擋,直到修好或執行 `git config autopilot.enabled false`。
+
 ## 已知限制
 
 - Windows 還沒測過。hook 是 bash 腳本,需要 Git Bash。

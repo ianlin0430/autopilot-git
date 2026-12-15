@@ -69,11 +69,12 @@ autopilot-git/
 - deny 格式:`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}`。
 
 #### 威脅模型 / 已知限制
-- 防的是 agent 「誤用」,不防惡意 prompt injection。hook 用小型解析器讀 shell 命令;看不懂的寫法一律 fail-closed deny,理由請 agent 改用簡單寫法。
-- 原始字串 pre-gate(在 awk 解析前、沒有字面 `git` 也要跑):命令含 `push`/`commit`/`reset`/`clean` 任一字,且含 `$'`、`((`、`$[`、命令位置的變數展開、`--git-dir`/`--work-tree`/`GIT_DIR=`/`GIT_WORK_TREE=`、`-c alias.` → deny。比對前先去掉 heredoc 內容與一般 `-m "..."`/`-m '...'`(不含 `$`/反引號)的訊息文字,所以正常 commit 訊息提到這些字不會被擋。
-- 每個 git 動作同時對 HOOK_CWD 與解析出的 cd/`-C` 目錄各評估,任一 deny 即 deny(取捨:HOOK_CWD 在 main 時 `cd 別的 repo && git commit` 會被擋)。
-- 機密掃描用 `grep -a`(含 NUL 檔);同一命令內 `git add <args>` 在 commit 前,用 `git add --dry-run <args>` 取得會加入的檔(含 `-f` 的 ignored 檔)一併掃。gitleaks exit 0 通過、99 視為命中、其他 → deny。
-- 不處理:不含上述危險字的動態構造(`eval` 拼字等)、commit 前由其他命令產生含機密的檔、`git config alias.x` 事先定義別名、特殊引號檔名的 add look-ahead、add -f 的 ignored 檔不進 gitleaks。
+- 防的是 agent 「誤用」,不防惡意 prompt injection 或刻意混淆(變數拼字等)。hook 用小型解析器讀 shell 命令;看不懂的寫法一律 fail-closed deny,理由請 agent 改用簡單寫法。
+- 原始字串 pre-gate(在 awk 解析前、沒有字面 `git` 也要跑):命令含 `push`/`commit`/`reset`/`clean` 任一字,且含下列任一構造 → deny:`$'`;命令同時含 `<<` 時的 `((`、`$[`(`$((2+2))` 不算);整個命令字就是 `$name`/`${name}`(含引號;後面接 `/` 的如 `$HOME/bin/x`、`"$(...)"/x` 不算)的變數展開;`--git-dir`/`--work-tree`/`GIT_DIR=`/`GIT_WORK_TREE=`;`-c alias.`。比對前先去掉 heredoc 內容與一般 `-m "..."`/`-m '...'`(不含 `$`/反引號)的訊息文字;偵測 heredoc 時忽略引號內與 `((...))`/`$[...]` 內的 `<<`(awk 解析器同樣)。
+- gate 只在「目前資料夾是啟用的 repo」或「命令含 `cd`/`pushd` 進 repo(或無法解析的路徑)、`-C`、`--git-dir`、`--work-tree`、`GIT_DIR`、`GIT_WORK_TREE`」時跑;已停用的 repo、非 repo 資料夾不打擾。
+- 每個 git 動作對目前資料夾與解析出的 cd/`-C` 目錄各評估,任一邊 deny 即 deny(取捨:目前 repo 在 main 時 `cd 別的 repo && git commit` 會被擋)。各目錄各自判斷 `autopilot.enabled`。
+- 機密掃描用 `grep -a`(含 NUL 檔);同一命令內 `git add <args>` 在 commit 前,用 `git add --dry-run <args>` 取得會加入的檔(含 `-f` 的 ignored 檔)一併掃;`git add -e/-p/-i` 與 commit 串接 → 直接 deny(互動式、無法預掃)。gitleaks exit 0 通過、99 視為命中、其他 → deny。
+- 不處理:不含上述危險字的動態構造(`eval` 拼字等)、commit 前由其他命令產生含機密的檔、`git config alias.x` 事先定義別名、特殊引號檔名的 add look-ahead、add -f 的 ignored 檔不進 gitleaks。已知誤擋:多行 `-m "..."` 訊息含構造字(改用 heredoc 寫法)。
 
 ### skills/wrap-up(觸發:Claude 判斷功能完成,或使用者說「好了/收工/done/ship it」)
 1. 確認改動已 commit 在工作分支上。
