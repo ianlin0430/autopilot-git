@@ -1,0 +1,11 @@
+.env*
+!.env.example
+*.pem
+*.key
+id_rsa*
+node_modules/
+.DS_Store
+__pycache__/
+.venv/
+dist/
+build/
