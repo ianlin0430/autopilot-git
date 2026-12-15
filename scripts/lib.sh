@@ -2,6 +2,9 @@
 # Shared helpers for autopilot-git hooks. Sourced by session-start.sh, stop.sh, pre-bash.sh.
 # Compatible with bash 3.2 (macOS default); no jq, python, or node.
 
+unset CDPATH
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false
+
 AP_IN=""
 
 ap_read_stdin() {

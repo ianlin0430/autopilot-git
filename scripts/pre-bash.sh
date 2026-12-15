@@ -27,7 +27,7 @@ parse_git_actions() {
   printf '%s' "$1" | LC_ALL=C awk '
     function join_dir(base, d) {
       if (d == "" || d == ".") return base
-      if (substr(d, 1, 1) == "/") return d
+      if (substr(d, 1, 1) == "/" || d == "~" || substr(d, 1, 2) == "~/") return d
       if (base == "" || base == ".") return d
       sub(/\/+$/, "", base)
       if (base == "") return "/" d
@@ -44,12 +44,92 @@ parse_git_actions() {
         has_word = 0
       }
     }
+    # Find matching ) for $( or $(( starting at pos (index of opening paren).
+    function find_subst_end(str, pos, len,   p, ch, sub_sq, sub_dq, paren_d) {
+      p = pos + 1
+      paren_d = 1
+      sub_sq = 0
+      sub_dq = 0
+      while (p <= len && paren_d > 0) {
+        ch = substr(str, p, 1)
+        if (sub_sq) {
+          if (ch == "\047") sub_sq = 0
+        } else if (sub_dq) {
+          if (ch == "\"") {
+            sub_dq = 0
+          } else if (ch == "\\") {
+            p++
+          } else if (substr(str, p, 2) == "$(") {
+            p = find_subst_end(str, p + 1, len)
+          } else if (ch == "`") {
+            p = find_bt_end(str, p, len)
+          }
+        } else {
+          if (ch == "\047") {
+            sub_sq = 1
+          } else if (ch == "\"") {
+            sub_dq = 1
+          } else if (ch == "\\") {
+            p++
+          } else if (ch == "`") {
+            p = find_bt_end(str, p, len)
+          } else if (ch == "#" && (p == pos + 1 || substr(str, p - 1, 1) ~ /[ \t\n;(|&]/)) {
+            while (p <= len && substr(str, p, 1) != "\n") p++
+          } else if (ch == "(") {
+            paren_d++
+          } else if (ch == ")") {
+            paren_d--
+            if (paren_d == 0) return p
+          }
+        }
+        p++
+      }
+      return len
+    }
+    function find_bt_end(str, pos, len,   p, ch) {
+      p = pos + 1
+      while (p <= len) {
+        ch = substr(str, p, 1)
+        if (ch == "\\") {
+          p += 2
+          continue
+        }
+        if (ch == "`") return p
+        p++
+      }
+      return len
+    }
+    # Queue $(...) or `...` command substitution for parsing while keeping raw text in word.
+    function handle_subst(is_bt,   end_p, inner_len) {
+      if (is_bt) {
+        end_p = find_bt_end(s, i, n)
+        inner_len = (substr(s, end_p, 1) == "`" ? end_p - i - 1 : end_p - i)
+        if (inner_len > 0) {
+          qtail++
+          q_str[qtail] = substr(s, i + 1, inner_len)
+          q_dir[qtail] = cur_dir
+        }
+      } else {
+        end_p = find_subst_end(s, i + 1, n)
+        if (substr(s, i + 2, 1) != "(") {
+          inner_len = (substr(s, end_p, 1) == ")" ? end_p - i - 2 : end_p - i - 1)
+          if (inner_len > 0) {
+            qtail++
+            q_str[qtail] = substr(s, i + 2, inner_len)
+            q_dir[qtail] = cur_dir
+          }
+        }
+      }
+      word = word substr(s, i, end_p - i + 1)
+      has_word = 1
+      i = end_p
+    }
     function handle_segment(   j, k, m, cmd_pos, base, subcmd, git_dir, saw_c, joined) {
       if (nw == 0) return
 
       cmd_pos = 1
       while (cmd_pos <= nw) {
-        if (w[cmd_pos] == "!" || w[cmd_pos] == "command" || w[cmd_pos] == "builtin" || w[cmd_pos] == "time" || w[cmd_pos] == "nohup" || w[cmd_pos] == "exec" || w[cmd_pos] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+        if (w[cmd_pos] == "!" || w[cmd_pos] == "if" || w[cmd_pos] == "then" || w[cmd_pos] == "elif" || w[cmd_pos] == "else" || w[cmd_pos] == "while" || w[cmd_pos] == "until" || w[cmd_pos] == "do" || w[cmd_pos] == "{" || w[cmd_pos] == "}" || w[cmd_pos] == "command" || w[cmd_pos] == "builtin" || w[cmd_pos] == "time" || w[cmd_pos] == "nohup" || w[cmd_pos] == "exec" || w[cmd_pos] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
           cmd_pos++
         } else {
           break
@@ -182,6 +262,8 @@ parse_git_actions() {
         in_sq = 0
         in_dq = 0
         depth = 0
+        hd_head = 1
+        hd_tail = 0
         for (i = 1; i <= n; i++) {
           c = substr(s, i, 1)
           if (in_sq) {
@@ -197,6 +279,10 @@ parse_git_actions() {
                 if (nc == "\"" || nc == "\\" || nc == "$" || nc == "`") word = word nc
                 else if (nc != "\n") word = word "\\" nc
               }
+            } else if (c == "$" && substr(s, i + 1, 1) == "(") {
+              handle_subst(0)
+            } else if (c == "`") {
+              handle_subst(1)
             } else {
               word = word c
             }
@@ -216,20 +302,103 @@ parse_git_actions() {
                   has_word = 1
                 }
               }
+            } else if (c == "$" && substr(s, i + 1, 1) == "(") {
+              handle_subst(0)
+            } else if (c == "`") {
+              handle_subst(1)
             } else if (c == " " || c == "\t") {
               flush_word()
             } else if (c == "#" && !has_word) {
               while (i <= n && substr(s, i, 1) != "\n") i++
+              if (i <= n) {
+                i--
+              } else {
+                flush_word()
+                handle_segment()
+              }
+            } else if (c == "<" && substr(s, i + 1, 1) == "<" && substr(s, i + 2, 1) != "<") {
+              flush_word()
+              p = i + 2
+              hd_st = 0
+              if (substr(s, p, 1) == "-") {
+                hd_st = 1
+                p++
+              }
+              while (p <= n && (substr(s, p, 1) == " " || substr(s, p, 1) == "\t")) p++
+              hd_d = ""
+              hd_has = 0
+              hd_sq = 0
+              hd_dq = 0
+              while (p <= n) {
+                ch = substr(s, p, 1)
+                if (hd_sq) {
+                  if (ch == "\047") hd_sq = 0
+                  else hd_d = hd_d ch
+                } else if (hd_dq) {
+                  if (ch == "\"") {
+                    hd_dq = 0
+                  } else if (ch == "\\") {
+                    p++
+                    if (p <= n) {
+                      nc = substr(s, p, 1)
+                      if (nc == "\"" || nc == "\\" || nc == "$" || nc == "`") hd_d = hd_d nc
+                      else if (nc != "\n") hd_d = hd_d "\\" nc
+                    }
+                  } else {
+                    hd_d = hd_d ch
+                  }
+                } else {
+                  if (ch ~ /[ \t\n;&|()<>]/) break
+                  if (ch == "\047") {
+                    hd_sq = 1
+                    hd_has = 1
+                  } else if (ch == "\"") {
+                    hd_dq = 1
+                    hd_has = 1
+                  } else if (ch == "\\") {
+                    p++
+                    if (p <= n && substr(s, p, 1) != "\n") {
+                      hd_d = hd_d substr(s, p, 1)
+                      hd_has = 1
+                    }
+                  } else {
+                    hd_d = hd_d ch
+                    hd_has = 1
+                  }
+                }
+                p++
+              }
+              if (hd_has) {
+                hd_tail++
+                hd_q_delim[hd_tail] = hd_d
+                hd_q_strip[hd_tail] = hd_st
+              }
+              i = p - 1
+            } else if (c == "\n") {
               flush_word()
               handle_segment()
-            } else if (c == ";" || c == "\n") {
+              # Skip queued heredoc bodies until closing delimiter line.
+              while (hd_head <= hd_tail) {
+                hd_d = hd_q_delim[hd_head]
+                hd_st = hd_q_strip[hd_head]
+                hd_head++
+                while (i < n) {
+                  i++
+                  ls = i
+                  while (i <= n && substr(s, i, 1) != "\n") i++
+                  hd_line = substr(s, ls, i - ls)
+                  if (hd_st) sub(/^\t+/, "", hd_line)
+                  if (hd_line == hd_d) break
+                }
+              }
+            } else if (c == ";") {
               flush_word()
               handle_segment()
-            } else if (c == "(" || c == "{") {
+            } else if (c == "(") {
               flush_word()
               handle_segment()
               paren_dir[depth++] = cur_dir
-            } else if (c == ")" || c == "}") {
+            } else if (c == ")") {
               flush_word()
               handle_segment()
               if (depth > 0) cur_dir = paren_dir[--depth]
@@ -254,7 +423,7 @@ parse_git_actions() {
   '
 }
 
-secret_ere='sk-ant-|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_|github_pat_|xox[bp]-|-----BEGIN .*PRIVATE KEY'
+secret_ere='sk-ant-[A-Za-z0-9_-]{20,}|(^|[^A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_-]{20,}|xox[bp]-[A-Za-z0-9_-]{20,}|-----BEGIN .*PRIVATE KEY'
 hits=""
 
 add_hit() {
@@ -264,58 +433,63 @@ add_hit() {
   hits="${hits}${hits:+, }$1 ($2)"
 }
 
-check_sensitive_name() {
-  local f="$1"
-  local base="${f##*/}"
+emit_sensitive_name() {
+  local f="$1" base="${1##*/}"
   case "$base" in
     .env.example) return 1 ;;
-    .env*)
-      add_hit "$f" "sensitive environment file"
-      return 0
-      ;;
-    *.pem|*.key|id_rsa*)
-      add_hit "$f" "sensitive key file"
-      return 0
-      ;;
+    .env*) printf 'ENV:%s\n' "$f" >&3; return 0 ;;
+    *.pem|*.key|id_rsa*) printf 'KEY:%s\n' "$f" >&3; return 0 ;;
   esac
   return 1
 }
 
-emit_scan_targets() {
-  local has_any=0 f base
-  exec 3>&1
-  {
-    while IFS= read -r -d '' f; do
-      base="${f##*/}"
-      case "$base" in
-        .env.example) ;;
-        .env*) printf 'ENV:%s\n' "$f" >&3; continue ;;
-        *.pem|*.key|id_rsa*) printf 'KEY:%s\n' "$f" >&3; continue ;;
-      esac
-      if [ -f "$f" ] && [ ! -L "$f" ]; then
-        has_any=1
-        printf './%s\0' "$f"
-      fi
-    done
-    if [ "$has_any" -eq 0 ]; then
-      printf '/dev/null\0'
-    fi
-  } | LC_ALL=C xargs -0 grep -IlE -- "$secret_ere" 2>/dev/null
+is_deleted_staged() {
+  [ -n "$deleted_staged" ] || return 1
+  case "${nl}${deleted_staged}" in
+    *"${nl}${1}${nl}"*) return 0 ;;
+  esac
+  return 1
 }
 
-scan_path_list() {
-  local line
+consume_scan_hits() {
+  local default_msg="$1" line
   while IFS= read -r line; do
     case "$line" in
       ENV:*) add_hit "${line#ENV:}" "sensitive environment file" ;;
       KEY:*) add_hit "${line#KEY:}" "sensitive key file" ;;
-      ./*)   add_hit "${line#./}" "suspected secret in contents" ;;
+      ./*)   add_hit "${line#./}" "$default_msg" ;;
+      *)     add_hit "$line" "$default_msg" ;;
     esac
-  done < <(emit_scan_targets)
+  done
+}
+
+emit_worktree_targets() {
+  local f
+  exec 3>&1
+  {
+    while IFS= read -r -d '' f; do
+      is_deleted_staged "$f" && continue
+      emit_sensitive_name "$f" && continue
+      if [ -f "$f" ] && [ ! -L "$f" ]; then
+        printf './%s\0' "$f"
+      fi
+    done
+  } | LC_ALL=C xargs -0 -r grep -IlE -- "$secret_ere" 2>/dev/null
+}
+
+emit_staged_targets() {
+  local f
+  exec 3>&1
+  {
+    while IFS= read -r -d '' f; do
+      emit_sensitive_name "$f" && continue
+      printf '%s\0' "$f"
+    done
+  } | LC_ALL=C xargs -0 -r git --literal-pathspecs grep --cached -IlE -e "$secret_ere" -- 2>/dev/null
 }
 
 check_commit() {
-  local gd cur_branch def_branch head_ref f has_any rc
+  local gd cur_branch def_branch head_ref f rc deleted_staged nl
   gd="$(ap_git_dir_abs)" || return 0
 
   # Block committing directly on the default branch when HEAD exists and no merge is in progress.
@@ -335,46 +509,45 @@ check_commit() {
     head_ref="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
   fi
 
-  # Secret scan across worktree tracked modifications and untracked non-ignored files.
-  scan_path_list < <(
-    git diff --name-only -z "$head_ref" 2>/dev/null
-    git ls-files --others --exclude-standard -z 2>/dev/null
+  # Files staged for deletion (e.g. git rm --cached .env) remain on disk as untracked;
+  # skip them in worktree/untracked scans so untracking a secret file can be committed.
+  nl=$'\n'
+  deleted_staged=""
+  while IFS= read -r -d '' f; do
+    deleted_staged="${deleted_staged}${f}${nl}"
+  done < <(git diff --cached --name-only --diff-filter=D -z "$head_ref" 2>/dev/null)
+
+  # Secret scan across worktree tracked modifications (excluding deleted) and untracked non-ignored files.
+  consume_scan_hits "suspected secret in contents" < <(
+    emit_worktree_targets < <(
+      git diff --name-only --diff-filter=d -z "$head_ref" 2>/dev/null
+      git ls-files --others --exclude-standard -z 2>/dev/null
+    )
   )
 
   # Secret scan across staged blob contents.
-  while IFS= read -r -d '' f; do
-    check_sensitive_name "$f" && continue
-    if git show ":$f" 2>/dev/null | LC_ALL=C grep -IEq -e "$secret_ere" 2>/dev/null; then
-      add_hit "$f" "suspected secret in staged contents"
-    fi
-  done < <(git diff --cached --name-only --diff-filter=ACMR -z "$head_ref" 2>/dev/null)
+  consume_scan_hits "suspected secret in staged contents" < <(
+    emit_staged_targets < <(
+      git diff --cached --name-only -z --diff-filter=ACMR "$head_ref" 2>/dev/null
+    )
+  )
 
-  # shortcut: gitleaks gets the concatenated contents, so its hit cannot name the file; regex layer names files.
+  # shortcut: gitleaks gets diffs + untracked contents, so its hit cannot name the file; regex layer names files.
   if command -v gitleaks >/dev/null 2>&1; then
     rc=0
     {
-      {
-        git diff --name-only -z "$head_ref" 2>/dev/null
-        git ls-files --others --exclude-standard -z 2>/dev/null
-      } | {
-        has_any=0
+      git diff --cached --diff-filter=d "$head_ref" 2>/dev/null
+      git diff --diff-filter=d "$head_ref" 2>/dev/null
+      git ls-files --others --exclude-standard -z 2>/dev/null | {
         while IFS= read -r -d '' f; do
+          is_deleted_staged "$f" && continue
           if [ -f "$f" ] && [ ! -L "$f" ]; then
-            has_any=1
             printf './%s\0' "$f"
           fi
         done
-        if [ "$has_any" -eq 0 ]; then
-          printf '/dev/null\0'
-        fi
-      } | xargs -0 cat 2>/dev/null
-
-      while IFS= read -r -d '' f; do
-        check_sensitive_name "$f" && continue
-        git show ":$f" 2>/dev/null
-      done < <(git diff --cached --name-only --diff-filter=ACMR -z "$head_ref" 2>/dev/null)
-    } 2>/dev/null | gitleaks stdin --no-banner --redact -l fatal --exit-code 1 >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -eq 1 ]; then
+      } | xargs -0 -r cat 2>/dev/null
+    } 2>/dev/null | gitleaks stdin --no-banner --redact -l fatal --exit-code 99 >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 99 ]; then
       add_hit "changed files" "secret found by gitleaks"
     fi
   fi
@@ -388,7 +561,20 @@ check_commit() {
 while IFS= read -r action && IFS= read -r target_dir; do
   cd "$HOOK_CWD" || continue
   if [ -n "$target_dir" ]; then
-    cd "$target_dir" 2>/dev/null || continue
+    case "$target_dir" in
+      *'$'*|*'`'*|?*~*)
+        # Unresolved variable/substitution or non-leading tilde: keep HOOK_CWD.
+        ;;
+      '~')
+        cd "${HOME:-$HOOK_CWD}" 2>/dev/null || cd "$HOOK_CWD" || continue
+        ;;
+      '~/'*)
+        cd "${HOME:-$HOOK_CWD}/${target_dir#~/}" 2>/dev/null || cd "$HOOK_CWD" || continue
+        ;;
+      *)
+        cd "$target_dir" 2>/dev/null || cd "$HOOK_CWD" || continue
+        ;;
+    esac
   fi
   ap_in_repo || continue
   ap_enabled || continue

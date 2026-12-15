@@ -41,9 +41,16 @@ if ap_has_head && ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
 fi
 
 default_branch="$(ap_default_branch)"
-ap_context "autopilot-git is active in this repository (detected default branch: ${default_branch}). Follow these rules:
+if [ -n "$default_branch" ]; then
+  ap_context "autopilot-git is active in this repository (detected default branch: ${default_branch}). Follow these rules:
 1. Commit only when a feature or task is done, using short plain-language commit messages in the user's language (no git jargon).
 2. Create a descriptive branch before the first commit when on ${default_branch} (unless the repository has no commits yet).
 3. When the user says they are done or a feature is finished, trigger the wrap-up skill to review, summarize in plain language, and merge.
 4. When the user wants to undo or go back to a previous version, trigger the time-machine skill instead of destructive commands."
+else
+  ap_context "autopilot-git is active in this repository. Follow these rules:
+1. Commit only when a feature or task is done, using short plain-language commit messages in the user's language (no git jargon).
+2. When the user says they are done or a feature is finished, trigger the wrap-up skill to review, summarize in plain language, and merge.
+3. When the user wants to undo or go back to a previous version, trigger the time-machine skill instead of destructive commands."
+fi
 exit 0

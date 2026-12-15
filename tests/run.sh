@@ -168,11 +168,60 @@ t_pb_no_git_fast() { mkrepo; local body t0 t1 j
 
 
 # gitleaks stub: flags stdin containing LEAKME (stands in for a real gitleaks finding)
-gl_stub() { mkdir -p "$TMP_ROOT/glbin"; printf '#!/bin/sh\ngrep -q LEAKME && exit 1; exit 0\n' > "$TMP_ROOT/glbin/gitleaks"; chmod +x "$TMP_ROOT/glbin/gitleaks"; }
+gl_stub() { mkdir -p "$TMP_ROOT/glbin"; printf '#!/bin/sh\ngrep -q LEAKME && exit 99; exit 0\n' > "$TMP_ROOT/glbin/gitleaks"; chmod +x "$TMP_ROOT/glbin/gitleaks"; }
 t_pb_gitleaks_hit() { mkrepo; feature; echo "token=LEAKME" > conf.txt; gl_stub
   PATH="$TMP_ROOT/glbin:$PATH" run_hook pre-bash "$(pre_json 'git add . && git commit -m x')"; assert_contains '"permissionDecision":"deny"'; assert_not_contains LEAKME; }
 t_pb_gitleaks_clean() { mkrepo; feature; echo "token=fine" > conf.txt; gl_stub
   PATH="$TMP_ROOT/glbin:$PATH" run_hook pre-bash "$(pre_json 'git add . && git commit -m x')"; assert_empty; }
+
+# ---------- regression (review-fixes-2) ----------
+t_pb_cd_subst_toplevel() { mkrepo; feature; echo "k=$(fake_key)" > s.txt
+  run_hook pre-bash "$(pre_json 'cd "$(git rev-parse --show-toplevel)" && git add -A && git commit -m x')"
+  deny; assert_not_contains "$KEY_BODY"; }
+t_pb_cd_var_path() { mkrepo; feature; echo ok > s.txt; git add s.txt; git commit -q -m s; echo "k=$(fake_key)" > s.txt
+  run_hook pre-bash "$(pre_json 'cd "$PWD" && git commit -am x')"
+  deny; assert_not_contains "$KEY_BODY"; }
+t_pb_git_C_tilde_force() { mkrepo
+  run_hook pre-bash "$(pre_json 'git -C ~/nowhere push --force')"; deny; }
+t_pb_heredoc_apostrophe() { mkrepo; feature; echo "k=$(fake_key)" > s.txt
+  local j
+  j='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"'"$PWD"'","tool_input":{"command":"cat > n.md <<'\''EOF'\''\nIt'\''s done\nEOF\ngit add -A && git commit -m x"}}'
+  run_hook pre-bash "$j"; deny; assert_not_contains "$KEY_BODY"; }
+t_pb_heredoc_text_no_false_deny() { mkrepo; feature
+  local j
+  j='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"'"$PWD"'","tool_input":{"command":"cat > doc.md <<'\''EOF'\''\nnever run git push --force\nEOF"}}'
+  run_hook pre-bash "$j"; assert_empty; }
+t_pb_if_cd_commit() { mkrepo; feature; local r="$PWD" p; p="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"; mv "$r" "$p/G"; cd "$p" || exit 1
+  echo "k=$(fake_key)" > G/s.txt
+  run_hook pre-bash "$(pre_json 'if cd G; then git add -A && git commit -m x; fi')"; deny; assert_not_contains "$KEY_BODY"; }
+t_pb_dquote_subst_push() { mkrepo
+  run_hook pre-bash "$(pre_json 'out="$(git push --force 2>&1)"')"; deny; }
+t_pb_gitleaks_error_not_hit() { mkrepo; feature
+  local bd; bd="$(mktemp -d "$TMP_ROOT/glerr.XXXXXX")"
+  printf '#!/bin/sh\necho "ERR invalid config" >&2\nexit 1\n' > "$bd/gitleaks"; chmod +x "$bd/gitleaks"
+  PATH="$bd:$PATH" run_hook pre-bash "$(pre_json 'git commit -m x')"; assert_empty; }
+t_pb_rm_committed_env_ok() { mkrepo; feature; echo FOO=bar > .env; git add -f .env; git commit -q -m "add env"
+  git rm -q --cached .env
+  run_hook pre-bash "$(pre_json 'git commit -m "stop tracking env"')"; assert_empty; }
+t_pb_placeholder_ok() { mkrepo; feature
+  printf 'ANTHROPIC_API_KEY=sk-ant-your-key-here\nGH=ghp_xxx\n' > .env.example
+  run_hook pre-bash "$(pre_json 'git add -A && git commit -m x')"; assert_empty; }
+t_pb_many_staged_fast() { mkrepo; feature; local i=0 t0 t1
+  mkdir many; while [ $i -lt 3000 ]; do printf 'x\n' > "many/f$i.txt"; i=$((i+1)); done
+  git add -A
+  t0=$(date +%s); run_hook pre-bash "$(pre_json 'git commit -m x')"; t1=$(date +%s)
+  assert_empty; [ $((t1-t0)) -lt 5 ] || fail "pre-bash took $((t1-t0))s on 3000 staged files"; }
+t_pb_cdpath_valid_json() { mkrepo; feature; local r="$PWD" p; p="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"; mv "$r" "$p/F"; cd "$p" || exit 1
+  echo "k=$(fake_key)" > F/s.txt
+  export CDPATH=.
+  run_hook pre-bash "$(pre_json 'cd F && git add -A && git commit -m x')"
+  unset CDPATH
+  deny; assert_not_contains "$KEY_BODY"
+  printf '%s' "$OUT" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null || fail "output is not valid JSON"; }
+t_ss_no_default_branch_text() { local d; d="$(mktemp -d "$TMP_ROOT/case.XXXXXX")"; cd "$d" || exit 1
+  git init -q .
+  run_hook session-start "$(start_json)"; assert_contains additionalContext
+  assert_not_contains 'branch: )'; assert_not_contains 'on  ('; }
 
 for c in \
   t_pb_gitleaks_hit t_pb_gitleaks_clean t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
@@ -184,7 +233,10 @@ for c in \
   t_pb_reset_hard t_pb_clean_fd t_pb_git_status t_pb_disabled t_pb_subdir_cwd t_pb_commit_during_merge_ok \
   t_pb_cd_into_repo t_pb_git_C_other_repo t_pb_sh_c_commit t_pb_git_c_option_commit t_pb_env_prefix_commit \
   t_pb_sh_c_push_f t_pb_push_plus_refspec t_pb_unknown_default_branch_ok t_pb_dash_filename t_pb_staged_then_removed \
-  t_pb_json_control_char t_stop_partial_commit_rebaselines t_stop_many_untracked_fast t_pb_no_git_fast
+  t_pb_json_control_char t_stop_partial_commit_rebaselines t_stop_many_untracked_fast t_pb_no_git_fast \
+  t_pb_cd_subst_toplevel t_pb_cd_var_path t_pb_git_C_tilde_force t_pb_heredoc_apostrophe t_pb_heredoc_text_no_false_deny \
+  t_pb_if_cd_commit t_pb_dquote_subst_push t_pb_gitleaks_error_not_hit t_pb_rm_committed_env_ok t_pb_placeholder_ok \
+  t_pb_many_staged_fast t_pb_cdpath_valid_json t_ss_no_default_branch_text
 do run_case "$c"; done
 
 echo "Summary: $PASSN passed, $FAILN failed, $((PASSN+FAILN)) total"
