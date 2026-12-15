@@ -121,6 +121,52 @@ t_pb_commit_during_merge_ok() { mkrepo; feature; echo a > README.md; git commit 
   echo b > README.md; git commit -qam b; git merge feat >/dev/null 2>&1; [ -f .git/MERGE_HEAD ] || fail "setup: no merge in progress"
   echo merged > README.md; git add README.md; run_hook pre-bash "$(pre_json 'git commit --no-edit')"; assert_empty; }
 
+# ---------- regression (reviewer findings) ----------
+deny() { assert_contains '"permissionDecision":"deny"'; }
+t_pb_cd_into_repo() { mkrepo; feature; local r="$PWD" p; p="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"; mv "$r" "$p/myapp"; cd "$p" || exit 1
+  echo "k=$(fake_key)" > myapp/s.txt
+  run_hook pre-bash "$(pre_json 'cd myapp && git add -A && git commit -m x')"; deny; assert_not_contains "$KEY_BODY"; }
+t_pb_git_C_other_repo() { mkrepo; feature; echo ok > t.txt; git add t.txt; git commit -q -m t; echo "k=$(fake_key)" > t.txt
+  local r="$PWD" p; p="$(mktemp -d "$TMP_ROOT/par.XXXXXX")"; mv "$r" "$p/other"; cd "$p" || exit 1
+  run_hook pre-bash "$(pre_json 'git -C other commit -am x')"; deny; assert_not_contains "$KEY_BODY"; }
+t_pb_sh_c_commit() { mkrepo; feature; echo "k=$(fake_key)" > s.txt
+  run_hook pre-bash "$(pre_json 'sh -c "git add -A && git commit -m x"')"; deny; }
+t_pb_git_c_option_commit() { mkrepo; feature; echo "k=$(fake_key)" > s.txt; git add s.txt
+  run_hook pre-bash "$(pre_json 'git -c user.name="A B" -c user.email=x commit -am x')"; deny; }
+t_pb_env_prefix_commit() { mkrepo; feature; echo "k=$(fake_key)" > s.txt; git add s.txt
+  run_hook pre-bash "$(pre_json 'env FOO=1 git commit -am x')"; deny; }
+t_pb_sh_c_push_f() { mkrepo; feature; run_hook pre-bash "$(pre_json 'sh -c "git push -f"')"; deny; }
+t_pb_push_plus_refspec() { mkrepo; feature; run_hook pre-bash "$(pre_json 'git push origin +main')"; deny; }
+t_pb_unknown_default_branch_ok() { local d; d="$(mktemp -d "$TMP_ROOT/case.XXXXXX")"; cd "$d" || exit 1
+  git -c init.defaultBranch=trunk init -q .; git config user.name t; git config user.email t@example.com; git config commit.gpgsign false
+  echo hi > a; git add a; git commit -q -m init; git switch -q -c feat; echo more >> a
+  run_hook pre-bash "$(pre_json 'git commit -am x')"; assert_empty; }
+t_pb_dash_filename() { mkrepo; feature; : > ./-; echo "k=$(fake_key)" > z.js
+  run_hook pre-bash "$(pre_json 'git add -A && git commit -m x')"; deny; }
+t_pb_staged_then_removed() { mkrepo; feature; echo "k=$(fake_key)" > app.js; git add app.js; echo clean > app.js
+  run_hook pre-bash "$(pre_json 'git commit -m x')"; deny; }
+t_pb_json_control_char() { mkrepo; feature; : > "$(printf '.env\033x')"
+  run_hook pre-bash "$(pre_json 'git commit -m x')"; deny
+  printf '%s' "$OUT" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null || fail "output is not valid JSON"; }
+t_stop_partial_commit_rebaselines() { mkrepo; seq 300 > a.txt; seq 60 > b.txt
+  run_hook stop "$(stop_json)"; assert_contains '"decision":"block"'
+  git add a.txt; git commit -q -m a
+  run_hook stop "$(stop_json)"; assert_empty
+  seq 120 > b.txt
+  run_hook stop "$(stop_json)"; assert_contains '"decision":"block"'; }
+t_stop_many_untracked_fast() { mkrepo; feature; local i=0 t0 t1
+  mkdir many; while [ $i -lt 3000 ]; do printf 'x\n' > "many/f$i.txt"; i=$((i+1)); done
+  t0=$(date +%s); run_hook stop "$(stop_json)"; t1=$(date +%s)
+  [ $((t1-t0)) -lt 5 ] || fail "stop took $((t1-t0))s on 3000 untracked files"
+  t0=$(date +%s); run_hook pre-bash "$(pre_json 'git commit -m x')"; t1=$(date +%s)
+  [ $((t1-t0)) -lt 5 ] || fail "pre-bash took $((t1-t0))s on 3000 untracked files"; }
+t_pb_no_git_fast() { mkrepo; local body t0 t1 j
+  body="$(seq 2000 | sed 's/$/\\n/' | tr -d '\n')"
+  j='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"'"$PWD"'","tool_input":{"command":"cat > f.txt <<'"'EOF'"'\n'"$body"'EOF"}}'
+  t0=$(date +%s); run_hook pre-bash "$j"; t1=$(date +%s)
+  assert_empty; [ $((t1-t0)) -lt 2 ] || fail "pre-bash took $((t1-t0))s on 2000-line heredoc"; }
+
+
 for c in \
   t_ss_non_repo t_ss_home_silent t_ss_repo_default_branch t_ss_custom_default_branch t_ss_mid_merge t_ss_disabled \
   t_stop_active_flag t_stop_49_lines t_stop_50_lines t_stop_same_again t_stop_plus_50_more t_stop_untracked_60 \
@@ -128,7 +174,10 @@ for c in \
   t_pb_commit_on_default t_pb_commit_on_feature t_pb_first_commit_no_head t_pb_env_untracked t_pb_env_example_ok \
   t_pb_secret_content t_pb_secret_chained_add t_pb_secret_staged_no_head t_pb_sk_in_words_ok \
   t_pb_push_force t_pb_push_f t_pb_push_force_with_lease t_pb_f_in_commit_msg t_pb_rm_f_then_push \
-  t_pb_reset_hard t_pb_clean_fd t_pb_git_status t_pb_disabled t_pb_subdir_cwd t_pb_commit_during_merge_ok
+  t_pb_reset_hard t_pb_clean_fd t_pb_git_status t_pb_disabled t_pb_subdir_cwd t_pb_commit_during_merge_ok \
+  t_pb_cd_into_repo t_pb_git_C_other_repo t_pb_sh_c_commit t_pb_git_c_option_commit t_pb_env_prefix_commit \
+  t_pb_sh_c_push_f t_pb_push_plus_refspec t_pb_unknown_default_branch_ok t_pb_dash_filename t_pb_staged_then_removed \
+  t_pb_json_control_char t_stop_partial_commit_rebaselines t_stop_many_untracked_fast t_pb_no_git_fast
 do run_case "$c"; done
 
 echo "Summary: $PASSN passed, $FAILN failed, $((PASSN+FAILN)) total"
