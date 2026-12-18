@@ -28,11 +28,11 @@ Claude 判斷功能做完時,也會自己啟動。
 ## 安裝
 
 ```
-/plugin marketplace add <owner>/autopilot-git
+/plugin marketplace add ianlin0430/autopilot-git
 /plugin install autopilot-git@autopilot-git
 ```
 
-TODO:repo 公開後,把 `<owner>` 換成實際帳號。也可以用本機路徑:`/plugin marketplace add /path/to/autopilot-git`。
+也可以用本機路徑:`/plugin marketplace add /path/to/autopilot-git`。
 
 不想安裝、只想試用:
 

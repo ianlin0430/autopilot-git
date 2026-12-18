@@ -28,11 +28,11 @@ Claude can also decide on its own that a feature is finished.
 ## Install
 
 ```
-/plugin marketplace add <owner>/autopilot-git
+/plugin marketplace add ianlin0430/autopilot-git
 /plugin install autopilot-git@autopilot-git
 ```
 
-TODO: replace `<owner>` once the repo is published. You can also use a local path: `/plugin marketplace add /path/to/autopilot-git`.
+You can also use a local path: `/plugin marketplace add /path/to/autopilot-git`.
 
 To try it without installing:
 
